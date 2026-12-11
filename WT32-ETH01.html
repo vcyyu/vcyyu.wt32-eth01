@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WT32-ETH01 公网控制面板</title>
+    <!-- 引入 MQTT.js 库 -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <style>
+        /* 这里是你原来精美的 CSS 样式，原样复制即可，为了简洁这里省略了 */
+        :root { --bg-color: #e0e5ec; --text-color: #333; --on-color: #00b894; --off-color: #ff7675; }
+        body { font-family: Arial, sans-serif; background: var(--bg-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+        .card { background: #fff; padding: 30px; border-radius: 24px; box-shadow: 15px 15px 30px #bebebe, -15px -15px 30px #ffffff; text-align: center; width: 85%; max-width: 380px; }
+        .status-container { display: flex; align-items: center; justify-content: center; margin: 20px 0; padding: 15px; border-radius: 16px; background: #f8f9fa; }
+        .indicator { width: 16px; height: 16px; border-radius: 50%; margin-right: 12px; }
+        .indicator.on { background-color: var(--on-color); box-shadow: 0 0 12px var(--on-color); }
+        .indicator.off { background-color: var(--off-color); box-shadow: 0 0 12px var(--off-color); }
+        .status-text { font-size: 20px; font-weight: bold; }
+        .status-text.on { color: var(--on-color); } .status-text.off { color: var(--off-color); }
+        .btn-group { display: flex; gap: 15px; }
+        button { flex: 1; padding: 15px; font-size: 18px; color: white; border: none; border-radius: 14px; cursor: pointer; }
+        .btn-on { background: linear-gradient(135deg, #55efc4, #00b894); }
+        .btn-off { background: linear-gradient(135deg, #fab1a0, #ff7675); }
+    </style>
+</head>
+<body>
+<div class="card">
+    <h2>WT32-ETH01 公网控制</h2>
+    <p id="conn-status" style="font-size: 12px; color: #999;">正在连接 MQTT 服务器...</p>
+    
+    <div class="status-container">
+        <div class="indicator off" id="indicator"></div>
+        <span class="status-text off" id="status-text">当前状态：未知</span>
+    </div>
+    
+    <div class="btn-group">
+        <button class="btn-on" onclick="sendCmd('on')">打 开</button>
+        <button class="btn-off" onclick="sendCmd('off')">关 闭</button>
+    </div>
+</div>
+
+<script>
+    // 配置你的 EMQX 信息 (注意：网页端必须用 wss 端口 8084)
+    const MQTT_HOST = "wss://i11884f9.ala.cn-hangzhou.emqxsl.cn:8084/mqtt";
+    const MQTT_USER = "wt32-eth01";
+    const MQTT_PASS = "eth666666";
+
+    let client;
+
+    function initMQTT() {
+        // 网页端连接必须带 clientId 随机后缀，防止冲突
+        const clientId = "web_client_" + Math.random().toString(16).substr(2, 8);
+        
+        // 注意：如果服务器没有网页端证书，可能要加 rejectUnauthorized: false
+        client = mqtt.connect(MQTT_HOST, {
+            clientId: clientId,
+            username: MQTT_USER,
+            password: MQTT_PASS,
+            rejectUnauthorized: false 
+        });
+
+        client.on("connect", () => {
+            document.getElementById('conn-status').innerText = "MQTT 已连接";
+            document.getElementById('conn-status').style.color = "#00b894";
+            // 订阅状态主题
+            client.subscribe("wt32eth01/state");
+        });
+
+        client.on("message", (topic, message) => {
+            if (topic === "wt32eth01/state") {
+                const msg = message.toString().trim();
+                const ind = document.getElementById('indicator');
+                const txt = document.getElementById('status-text');
+                if (msg === "on") {
+                    ind.className = 'indicator on'; txt.className = 'status-text on'; txt.innerText = '当前状态：开启';
+                } else if (msg === "off") {
+                    ind.className = 'indicator off'; txt.className = 'status-text off'; txt.innerText = '当前状态：关闭';
+                }
+            }
+        });
+
+        client.on("error", (err) => {
+            document.getElementById('conn-status').innerText = "MQTT 连接失败";
+            document.getElementById('conn-status').style.color = "#ff7675";
+        });
+    }
+
+    // 发送指令
+    function sendCmd(action) {
+        if (client && client.connected) {
+            client.publish("wt32eth01/ctrl", action);
+        } else {
+            alert("连接尚未就绪，请刷新页面重试！");
+        }
+    }
+
+    // 页面加载完成启动连接
+    window.onload = initMQTT;
+</script>
+</body>
+</html>
