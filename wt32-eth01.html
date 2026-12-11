@@ -115,9 +115,25 @@
     function sendSOS() {
         if (client && client.connected) {
             client.publish("wt32eth01/ctrl", "sos");
-            alert('SOS 求救指令已发送，设备灯光将闪烁 3 次。');
+            
+            // 按钮状态变化提示（取代原来的 alert 弹窗）
+            const btn = document.querySelector('.btn-sos');
+            const originalText = btn.innerText;
+            btn.innerText = '🚨 求救指令已发送';
+            btn.style.opacity = '0.7';
+            
+            setTimeout(() => {
+                btn.innerText = originalText;
+                btn.style.opacity = '1';
+            }, 3000);
+            
         } else {
-            alert("MQTT 尚未连接！");
+            // 只有在 MQTT 掉线时才提示
+            const btn = document.querySelector('.btn-sos');
+            btn.innerText = '🚨 未连接服务器，发送失败';
+            setTimeout(() => {
+                btn.innerText = '🚨 触发 SOS 警报';
+            }, 3000);
         }
     }
 
