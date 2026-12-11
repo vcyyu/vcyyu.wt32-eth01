@@ -4,29 +4,34 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>WT32-ETH01 公网控制面板</title>
-    <!-- 引入 MQTT.js 库 -->
     <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
     <style>
-        /* 这里是你原来精美的 CSS 样式，原样复制即可，为了简洁这里省略了 */
-        :root { --bg-color: #e0e5ec; --text-color: #333; --on-color: #00b894; --off-color: #ff7675; }
+        :root { --bg-color: #e0e5ec; --text-color: #333; --on-color: #00b894; --off-color: #ff7675; --ota-color: #0984e3; --sos-color: #d63031; }
         body { font-family: Arial, sans-serif; background: var(--bg-color); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
         .card { background: #fff; padding: 30px; border-radius: 24px; box-shadow: 15px 15px 30px #bebebe, -15px -15px 30px #ffffff; text-align: center; width: 85%; max-width: 380px; }
+        h2 { margin-top: 0; font-size: 22px; color: #555; }
         .status-container { display: flex; align-items: center; justify-content: center; margin: 20px 0; padding: 15px; border-radius: 16px; background: #f8f9fa; }
         .indicator { width: 16px; height: 16px; border-radius: 50%; margin-right: 12px; }
         .indicator.on { background-color: var(--on-color); box-shadow: 0 0 12px var(--on-color); }
         .indicator.off { background-color: var(--off-color); box-shadow: 0 0 12px var(--off-color); }
         .status-text { font-size: 20px; font-weight: bold; }
         .status-text.on { color: var(--on-color); } .status-text.off { color: var(--off-color); }
-        .btn-group { display: flex; gap: 15px; }
-        button { flex: 1; padding: 15px; font-size: 18px; color: white; border: none; border-radius: 14px; cursor: pointer; }
+        .btn-group { display: flex; gap: 15px; justify-content: center; margin-bottom: 15px; }
+        button { flex: 1; padding: 15px; font-size: 18px; color: white; border: none; border-radius: 14px; cursor: pointer; transition: 0.2s; }
+        button:active { transform: scale(0.95); }
         .btn-on { background: linear-gradient(135deg, #55efc4, #00b894); }
         .btn-off { background: linear-gradient(135deg, #fab1a0, #ff7675); }
+        .btn-sos { background: linear-gradient(135deg, #ff7675, #d63031); width: 100%; font-size: 20px; box-shadow: 0 0 10px rgba(214,48,49,0.4); }
+        hr { border: none; border-top: 1px solid #eee; margin: 25px 0; }
+        h3 { font-size: 16px; color: #444; margin-bottom: 15px; }
+        .btn-ota { background: var(--ota-color); width: 100%; padding: 12px; font-size: 16px; }
+        #ota-status { font-size: 14px; color: #666; margin-top: 12px; min-height: 20px; }
     </style>
 </head>
 <body>
 <div class="card">
     <h2>WT32-ETH01 公网控制</h2>
-    <p id="conn-status" style="font-size: 12px; color: #999;">正在连接 MQTT 服务器...</p>
+    <p id="conn-status" style="font-size: 12px; color: #999; margin-bottom: 20px;">正在连接 MQTT...</p>
     
     <div class="status-container">
         <div class="indicator off" id="indicator"></div>
@@ -37,64 +42,101 @@
         <button class="btn-on" onclick="sendCmd('on')">打 开</button>
         <button class="btn-off" onclick="sendCmd('off')">关 闭</button>
     </div>
+
+    <div class="btn-group">
+        <button class="btn-sos" onclick="sendSOS()">🚨 触发 SOS 警报</button>
+    </div>
+
+    <hr>
+
+    <div class="ota-section">
+        <h3>🛠 公网固件升级 (OTA)</h3>
+        <button class="btn-ota" id="btn-ota" onclick="startOta()">一键升级到最新版本</button>
+        <p id="ota-status"></p>
+    </div>
 </div>
 
 <script>
-    // 配置你的 EMQX 信息 (注意：网页端必须用 wss 端口 8084)
     const MQTT_HOST = "wss://i11884f9.ala.cn-hangzhou.emqxsl.cn:8084/mqtt";
     const MQTT_USER = "wt32-eth01";
     const MQTT_PASS = "eth666666";
+    
+    // 此处写死你要求的公网固件链接
+    const OTA_URL = "https://github.com/vcyyu/vcyyu.wt32-eth01/releases/download/v1.0/wt32eth01-v1.2.ino.bin";
 
     let client;
 
     function initMQTT() {
-        // 网页端连接必须带 clientId 随机后缀，防止冲突
-        const clientId = "web_client_" + Math.random().toString(16).substr(2, 8);
-        
-        // 注意：如果服务器没有网页端证书，可能要加 rejectUnauthorized: false
+        const clientId = "web_" + Math.random().toString(16).substr(2, 8);
         client = mqtt.connect(MQTT_HOST, {
-            clientId: clientId,
-            username: MQTT_USER,
-            password: MQTT_PASS,
-            rejectUnauthorized: false 
+            clientId: clientId, username: MQTT_USER, password: MQTT_PASS, rejectUnauthorized: false 
         });
 
         client.on("connect", () => {
             document.getElementById('conn-status').innerText = "MQTT 已连接";
             document.getElementById('conn-status').style.color = "#00b894";
-            // 订阅状态主题
             client.subscribe("wt32eth01/state");
+            client.subscribe("wt32eth01/ota/result");
         });
 
         client.on("message", (topic, message) => {
+            const msg = message.toString().trim();
             if (topic === "wt32eth01/state") {
-                const msg = message.toString().trim();
                 const ind = document.getElementById('indicator');
                 const txt = document.getElementById('status-text');
-                if (msg === "on") {
-                    ind.className = 'indicator on'; txt.className = 'status-text on'; txt.innerText = '当前状态：开启';
-                } else if (msg === "off") {
-                    ind.className = 'indicator off'; txt.className = 'status-text off'; txt.innerText = '当前状态：关闭';
+                if (msg === "on") { ind.className = 'indicator on'; txt.className = 'status-text on'; txt.innerText = '当前状态：开启'; }
+                else if (msg === "off") { ind.className = 'indicator off'; txt.className = 'status-text off'; txt.innerText = '当前状态：关闭'; }
+            }
+            if (topic === "wt32eth01/ota/result") {
+                const otaStatus = document.getElementById('ota-status');
+                if (msg === "success") {
+                    otaStatus.style.color = '#00b894';
+                    otaStatus.innerText = '升级成功！设备正在重启...';
+                } else if (msg === "fail") {
+                    otaStatus.style.color = '#ff7675';
+                    otaStatus.innerText = '升级失败！请检查固件是否匹配';
+                    document.getElementById('btn-ota').disabled = false;
+                    document.getElementById('btn-ota').style.background = 'var(--ota-color)';
                 }
             }
         });
 
-        client.on("error", (err) => {
+        client.on("error", () => {
             document.getElementById('conn-status').innerText = "MQTT 连接失败";
             document.getElementById('conn-status').style.color = "#ff7675";
         });
     }
 
-    // 发送指令
     function sendCmd(action) {
+        if (client && client.connected) client.publish("wt32eth01/ctrl", action);
+        else alert("MQTT 尚未连接！");
+    }
+
+    function sendSOS() {
         if (client && client.connected) {
-            client.publish("wt32eth01/ctrl", action);
+            client.publish("wt32eth01/ctrl", "sos");
+            alert('SOS 求救指令已发送，设备灯光将闪烁 3 次。');
         } else {
-            alert("连接尚未就绪，请刷新页面重试！");
+            alert("MQTT 尚未连接！");
         }
     }
 
-    // 页面加载完成启动连接
+    function startOta() {
+        const btn = document.getElementById('btn-ota');
+        const statusText = document.getElementById('ota-status');
+        
+        btn.disabled = true; btn.style.background = '#b2bec3';
+        statusText.style.color = '#0984e3'; statusText.innerText = '正在下载固件，请勿断电...';
+
+        // 通过 MQTT 发送 OTA 指令给板子
+        if (client && client.connected) {
+            client.publish("wt32eth01/ota/cmd", OTA_URL);
+        } else {
+            alert("MQTT 尚未连接，无法下发 OTA！");
+            btn.disabled = false; btn.style.background = 'var(--ota-color)';
+        }
+    }
+
     window.onload = initMQTT;
 </script>
 </body>
