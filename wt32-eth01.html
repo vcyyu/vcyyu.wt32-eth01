@@ -40,12 +40,12 @@ button:disabled{ opacity:0.45; transform:none; cursor:not-allowed; }
 <div class="wrap">
     <div class="card">
         <h2 class="title">WT32-ETH01 控制面板</h2>
-        
+
         <div class="status-box">
             <div class="hw-status">设备状态：<span id="hwStateText">未知</span></div>
             当前状态：<span id="stateText">等待指令...</span>
         </div>
-        
+
         <div class="btn-group">
             <button id="btnOn">开启 ON</button>
             <button id="btnOff">关闭 OFF</button>
@@ -67,7 +67,7 @@ button:disabled{ opacity:0.45; transform:none; cursor:not-allowed; }
 <script>
 // ============【修改为你的EMQX信息】============
 const mqttWsUrl  = "wss://i11884f9.ala.cn-hangzhou.emqxsl.cn:8084/mqtt";
-const mqttUser   = "wt32-eth01"; 
+const mqttUser   = "wt32-eth01";
 const mqttPasswd = "eth666666";
 // =============================================
 
@@ -80,14 +80,13 @@ const otaProgressBar  = document.getElementById("otaProgressBar");
 const otaProgressFill = document.getElementById("otaProgressFill");
 const otaProgressText = document.getElementById("otaProgressText");
 
-// 主题定义（必须与单片机一致）
 const CMD_TOPIC = "wt32eth01/ctrl";
 const STATE_TOPIC = "wt32eth01/state";
 const OTA_TOPIC = "wt32eth01/ota";
 const OTA_DATA_TOPIC = "wt32eth01/ota/data";
 const OTA_STATUS_TOPIC = "wt32eth01/ota/status";
 
-let client = null; 
+let client = null;
 let otaArrayBuffer = null;
 let otaTotalBytes = 0;
 let otaChunkSize = 2048;
@@ -97,33 +96,38 @@ let otaSending = false;
 let otaAckTimeout = null;
 
 function connectMQTT() {
-    if (client) client.end(true); 
+    if (client) client.end(true);
     connTip.innerText = "MQTT 正在连接服务器...";
-    
+
     client = mqtt.connect(mqttWsUrl,{
         username: mqttUser, password: mqttPasswd,
         clientId: "web_wt32_" + Math.random().toString(36).slice(2,12),
-        connectTimeout: 10000, keepalive: 10
+        connectTimeout: 8000,
+        keepalive: 30,                 // 10 → 30，减少心跳抖动
+        clean: true,
+        reconnectPeriod: 2000,
+        wsOptions: {
+            perMessageDeflate: false   // 关闭压缩，降低小包延迟
+        }
     });
 
     client.on("connect", ()=>{
         connTip.innerText = "✅ 已连接到 MQTT 服务器";
         hwStateText.innerText = "🟢在线";
         hwStateText.style.color = "#2ecc71";
-        client.subscribe(STATE_TOPIC);
-        client.subscribe(OTA_STATUS_TOPIC);
+        client.subscribe(STATE_TOPIC,       {qos:1});
+        client.subscribe(OTA_STATUS_TOPIC,  {qos:1});
     });
 
     client.on("message", (topic, payload)=>{
         const msg = payload.toString().trim();
-        
+
         if(topic === STATE_TOPIC){
             stateText.innerText = msg;
             if(msg === "on") stateText.style.color = "#2ecc71";
             else stateText.style.color = "#ff6b6b";
         }
-        
-        // ====== OTA 状态处理 ======
+
         if(topic === OTA_STATUS_TOPIC){
             if(msg.startsWith("progress:")){
                 const percent = msg.split(":")[1];
@@ -168,12 +172,25 @@ function connectMQTT() {
 
 connectMQTT();
 
-// 基础控制
-document.getElementById("btnOn").onclick = ()=>{ if(client && client.connected) client.publish(CMD_TOPIC, "on"); };
-document.getElementById("btnOff").onclick = ()=>{ if(client && client.connected) client.publish(CMD_TOPIC, "off"); };
-document.getElementById("btnSos").onclick = ()=>{ if(client && client.connected) client.publish(CMD_TOPIC, "sos"); };
+// 基础控制 —— 点击后立即本地反馈，QoS 1 保证送达
+document.getElementById("btnOn").onclick = ()=>{
+    if(!client || !client.connected) return;
+    client.publish(CMD_TOPIC, "on", {qos:1});
+    stateText.innerText = "发送中...";
+    stateText.style.color = "#f39c12";
+};
+document.getElementById("btnOff").onclick = ()=>{
+    if(!client || !client.connected) return;
+    client.publish(CMD_TOPIC, "off", {qos:1});
+    stateText.innerText = "发送中...";
+    stateText.style.color = "#f39c12";
+};
+document.getElementById("btnSos").onclick = ()=>{
+    if(!client || !client.connected) return;
+    client.publish(CMD_TOPIC, "sos", {qos:1});
+};
 
-// ====== 改进的 OTA 发送核心逻辑 ======
+// ====== OTA 发送核心逻辑（保持原样，仅加 QoS 0） ======
 function sendNextChunk() {
     if (!otaSending) return;
     if (otaCurrentChunk >= otaTotalChunks) {
@@ -192,14 +209,13 @@ function sendNextChunk() {
         seq: otaCurrentChunk,
         data: base64
     });
-    
+
     client.publish(OTA_DATA_TOPIC, dataMsg);
 
     const percent = Math.round(((otaCurrentChunk + 1) / otaTotalChunks) * 100);
     otaProgressFill.style.width = percent + "%";
     otaProgressText.innerText = percent + "%";
-    
-    // 设置超时看门狗，如果 3 秒没收到 ACK，重新发当前包
+
     if(otaAckTimeout) clearTimeout(otaAckTimeout);
     otaAckTimeout = setTimeout(() => {
         if(otaSending) {
@@ -218,7 +234,7 @@ btnOta.onclick = ()=>{
     otaProgressText.style.display = "block";
     otaProgressFill.style.width = "0%";
     otaProgressText.innerText = "准备发送...";
-    
+
     btnOta.disabled = true;
     btnOta.innerText = "正在升级中...";
 
@@ -229,15 +245,14 @@ btnOta.onclick = ()=>{
         otaTotalChunks = Math.ceil(otaTotalBytes / otaChunkSize);
         otaCurrentChunk = 0;
         otaSending = true;
-        
+
         const startMsg = JSON.stringify({
             cmd: "ota_start",
             size: otaTotalBytes,
             chunkSize: otaChunkSize
         });
         client.publish(OTA_TOPIC, startMsg);
-        
-        // 延迟一下发送第一个包，确保开始指令已被处理
+
         setTimeout(sendNextChunk, 500);
     };
     reader.onerror = ()=>{ alert("读取文件失败"); };
